@@ -19,7 +19,7 @@ Each profile has its own cookies, storage, cache, search engine, home shortcuts 
 </tr>
 <tr>
   <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.jpg" width="190" alt="Settings"><br><sub>Settings</sub></td>
-  <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.jpg" width="190" alt="In-app guide"><br><sub>In-app guide</sub></td>
+  <td align="center"><img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.jpg" width="190" alt="Help and About"><br><sub>Help &amp; About</sub></td>
 </tr>
 </table>
 
@@ -111,4 +111,4 @@ The default *App open* sound in `app/src/main/res/raw` is a separate asset: it i
 4. Run `gradlew.bat assembleRelease` (Windows) or `./gradlew assembleRelease` (macOS/Linux).
 5. The APK is at `app/build/outputs/apk/release/app-release.apk`.
 
-`keystore.properties` and the keystore are ignored by git. Without them,
+`keystore.properties` and the keystore are ignored by git. Without them, release builds are signed with the debug key.
