@@ -101,28 +101,52 @@ class MainActivity : AppCompatActivity() {
          * page finish as a fallback. Mobile UA = script does nothing, reload restores mobile.
          */
         const val DESKTOP_VIEWPORT_JS =
-            "(function(){try{if(!/X11/.test(navigator.userAgent))return;" +
+            "(function(){try{if(window.top!==window)return;" +
+            "if(!/X11/.test(navigator.userAgent))return;" +
             "var W='width=1024, initial-scale='+(screen.width/1024);" +
-            // A viewport meta only counts inside <head>. This script runs at document-start,
-            // before <head> is parsed, so appending to <html> (the old code) created a stray
-            // meta the browser ignores -- and querySelector kept finding that stray first, so
-            // the site's real meta was never overridden. Responsive sites (GitHub) stayed
-            // mobile while UA-driven ones (Google search) looked desktop. Now: wait for
-            // <head>, force the meta that lives there, and delete any stray/duplicate metas.
-            "function apply(){var head=document.head;if(!head)return;" +
+            // Flicker root cause (fix3): the old script set its installed-flag BEFORE
+            // creating the MutationObserver, and observed document.documentElement --
+            // which can still be null at document-start. observe(null) threw, the flag
+            // stayed set, so no observer was ever installed and later re-injections
+            // returned early. Full loads looked desktop (onPageFinished forced the meta
+            // once), but SPA/Turbo navigations (GitHub) reset the meta to mobile and
+            // nothing forced it back -- desktop, refresh, mobile, desktop...
+            // Now: observe `document` itself (always exists, survives <head>/<html>
+            // replacement), only mark installed after the observer really starts, and
+            // re-check on every injection. A viewport meta only counts inside <head>,
+            // so force the meta that lives there and delete stray/duplicate metas.
+            "var S=window.__nezuDesktopVp;" +
+            "if(S&&S.apply){S.apply();S.install();return;}" +
+            "S={busy:false,observer:null};" +
+            "S.apply=function(){if(S.busy)return;if(!/X11/.test(navigator.userAgent))return;" +
+            "var head=document.head;if(!head)return;S.busy=true;try{" +
             "var all=document.querySelectorAll('meta[name=\"viewport\"]');var m=null;" +
             "for(var i=0;i<all.length;i++){" +
             "if(all[i].parentNode===head&&!m){m=all[i];}" +
             "else if(all[i].parentNode){all[i].parentNode.removeChild(all[i]);}}" +
             "if(!m){m=document.createElement('meta');m.name='viewport';head.appendChild(m);}" +
-            "if(m.getAttribute('content')!==W)m.setAttribute('content',W);}" +
-            "apply();" +
-            "if(window.__nezuDesktopVp)return;window.__nezuDesktopVp=1;" +
-            // The observer also catches <head> and the site's own meta being parsed after
-            // document-start, and SPAs rewriting the meta later.
-            "new MutationObserver(function(){apply();})" +
-            ".observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['content']});" +
-            "document.addEventListener('DOMContentLoaded',apply);" +
+            "if(m.getAttribute('content')!==W)m.setAttribute('content',W);" +
+            "}finally{S.busy=false;}};" +
+            "S.install=function(){if(S.observer)return;" +
+            "try{var o=new MutationObserver(function(){S.apply();});" +
+            "o.observe(document,{childList:true,subtree:true,attributes:true,attributeFilter:['content']});" +
+            "S.observer=o;}catch(e){}};" +
+            "window.__nezuDesktopVp=S;" +
+            "S.apply();S.install();" +
+            // Belt and braces for SPA/Turbo navigations that swap head/meta without a
+            // full load: navigation events, history API, and a cheap periodic re-check
+            // (apply() is a no-op when the meta is already forced).
+            "document.addEventListener('DOMContentLoaded',S.apply);" +
+            "window.addEventListener('load',S.apply);" +
+            "window.addEventListener('popstate',S.apply);" +
+            "window.addEventListener('hashchange',S.apply);" +
+            "document.addEventListener('turbo:load',S.apply);" +
+            "document.addEventListener('turbo:render',S.apply);" +
+            "try{['pushState','replaceState'].forEach(function(k){var orig=history[k];" +
+            "if(orig&&!orig.__nezuWrapped){var wrapped=function(){" +
+            "var r=orig.apply(this,arguments);S.apply();return r;};" +
+            "wrapped.__nezuWrapped=1;history[k]=wrapped;}});}catch(e){}" +
+            "setInterval(S.apply,750);" +
             "}catch(e){}})();"
         val PALETTE = intArrayOf(
             0xFFE53935.toInt(), 0xFFFB8C00.toInt(), 0xFFFDD835.toInt(), 0xFF43A047.toInt(),
@@ -2468,10 +2492,14 @@ class MainActivity : AppCompatActivity() {
         dlg.setOnCancelListener { closeIt() }
 
         pop.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String?, fav: Bitmap?) {
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+            }
             override fun onPageFinished(view: WebView, url: String?) {
                 view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
             }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
                 host.text = runCatching { Uri.parse(url).host }.getOrNull() ?: ""
             }
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
@@ -3266,6 +3294,10 @@ class MainActivity : AppCompatActivity() {
 
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, fav: Bitmap?) {
+                // Re-assert the desktop viewport override on every load (idempotent;
+                // the document-start script is the primary mechanism, this covers
+                // pages where it could not run). No-op for mobile profiles (UA check).
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
                 url?.let { tab.url = it }
                 if (tab === current) {
                     showUrlInBar(tab)
@@ -3282,6 +3314,9 @@ class MainActivity : AppCompatActivity() {
                 persist()
             }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                // SPA/Turbo navigations land here without a full page load; make sure
+                // the desktop viewport override survived the head/meta swap.
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
                 url?.let { tab.url = it }
                 if (tab === current) {
                     showUrlInBar(tab)
