@@ -27,14 +27,4 @@
         android:maxLines="1"
         android:textAppearance="?attr/textAppearanceBodyLarge"
         android:textColor="?attr/colorOnSurface" />
-
-    <ImageView
-        android:id="@+id/rowCheck"
-        android:layout_width="24dp"
-        android:layout_height="24dp"
-        android:layout_marginStart="12dp"
-        android:importantForAccessibility="no"
-        android:src="@drawable/ic_check"
-        android:visibility="gone"
-        app:tint="?attr/colorPrimary" />
 </LinearLayout>
