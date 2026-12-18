@@ -92,6 +92,27 @@ class MainActivity : AppCompatActivity() {
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/131.0.0.0 Safari/537.36"
+        /**
+         * Desktop viewport override, Chrome-style. Responsive sites pick their layout from the
+         * viewport width, not the user agent, so a desktop UA alone still renders the mobile
+         * layout. When the UA is the desktop one (contains X11), force a 1024px layout viewport
+         * and keep forcing it if the page rewrites its meta viewport (SPAs do). Runs as a
+         * document-start script so the page lays out wide from the first paint, and again on
+         * page finish as a fallback. Mobile UA = script does nothing, reload restores mobile.
+         */
+        const val DESKTOP_VIEWPORT_JS =
+            "(function(){try{if(!/X11/.test(navigator.userAgent))return;" +
+            "var W='width=1024, initial-scale='+(screen.width/1024);" +
+            "function apply(){var m=document.querySelector('meta[name=viewport]');" +
+            "if(!m){m=document.createElement('meta');m.name='viewport';" +
+            "(document.head||document.documentElement).appendChild(m);}" +
+            "if(m.getAttribute('content')!==W)m.setAttribute('content',W);}" +
+            "apply();" +
+            "if(window.__nezuDesktopVp)return;window.__nezuDesktopVp=1;" +
+            "new MutationObserver(function(){apply();})" +
+            ".observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['content']});" +
+            "document.addEventListener('DOMContentLoaded',apply);" +
+            "}catch(e){}})();"
         val PALETTE = intArrayOf(
             0xFFE53935.toInt(), 0xFFFB8C00.toInt(), 0xFFFDD835.toInt(), 0xFF43A047.toInt(),
             0xFF00ACC1.toInt(), 0xFF1E88E5.toInt(), 0xFF8E24AA.toInt(), 0xFFD81B60.toInt(),
@@ -1522,6 +1543,14 @@ class MainActivity : AppCompatActivity() {
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
+            textZoom = 100
+        }
+        // Fit the 1024px desktop layout to the screen width; 0 = default (mobile) scale.
+        if (desktop) {
+            val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
+            wv.setInitialScale((widthDp / 1024f * 100).toInt().coerceIn(10, 100))
+        } else {
+            wv.setInitialScale(0)
         }
     }
 
@@ -1537,11 +1566,20 @@ class MainActivity : AppCompatActivity() {
     private fun setDesktopSite(prof: AppProfile, enabled: Boolean) {
         prof.desktopSite = enabled
         persist()
+        // Compare by id, not object identity: profile objects are recreated on load.
+        // Apply the new UA/scale to every live WebView of this profile right away;
+        // background tabs reload with the new layout when next shown (attachTab).
+        allTabs.filter { it.profileId == prof.id }.forEach { t ->
+            t.webView?.let { applyDesktopSite(it, enabled) }
+        }
         val cur = current
-        if (prof === currentProfile && cur != null && cur.profileId == prof.id) {
+        if (prof.id == currentProfile?.id && cur != null && cur.profileId == prof.id && !cur.homeShown) {
             cur.webView?.let { wv ->
-                applyDesktopSite(wv, enabled)
-                if (!cur.homeShown && cur.url.isNotBlank()) wv.reload()
+                // loadUrl instead of reload(): reload can no-op on some states, and a fresh
+                // load guarantees the new UA + viewport override take effect immediately.
+                val target = wv.url?.takeIf { it.isNotBlank() && it != "about:blank" }
+                    ?: cur.url.takeIf { it.isNotBlank() }
+                if (target != null) wv.loadUrl(prepareUrl(cur, target))
             }
         }
         toast(if (enabled) "Desktop site on for ${prof.name}" else "Desktop site off for ${prof.name}")
@@ -2344,6 +2382,9 @@ class MainActivity : AppCompatActivity() {
         }
         applyDesktopSite(pop, profileOf(tab)?.desktopSite == true)
         applyWebPrivacy(pop)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching { WebViewCompat.addDocumentStartJavaScript(pop, DESKTOP_VIEWPORT_JS, setOf("*")) }
+        }
         pop.addJavascriptInterface(extBridge, "NezuExt")
         applyExtensions(tab, pop)
 
@@ -2925,7 +2966,7 @@ class MainActivity : AppCompatActivity() {
         val uaStale = wv.settings.userAgentString != expectedUa(desktop)
         if (uaStale) applyDesktopSite(wv, desktop)
         if (!tab.loaded) { tab.loaded = true; if (tab.url.isNotBlank()) wv.loadUrl(prepareUrl(tab, tab.url)) }
-        else if (uaStale && !tab.homeShown && tab.url.isNotBlank()) wv.reload()
+        else if (uaStale && !tab.homeShown && tab.url.isNotBlank()) wv.loadUrl(prepareUrl(tab, tab.url))
         b.webContainer.removeAllViews()
         (wv.parent as? ViewGroup)?.removeView(wv)
         b.webContainer.addView(wv,
@@ -3172,6 +3213,7 @@ class MainActivity : AppCompatActivity() {
         applyExtensions(tab, wv)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             runCatching { WebViewCompat.addDocumentStartJavaScript(wv, DOWNLOAD_NAME_HOOK, setOf("*")) }
+            runCatching { WebViewCompat.addDocumentStartJavaScript(wv, DESKTOP_VIEWPORT_JS, setOf("*")) }
         }
 
         wv.setDownloadListener(DownloadListener { url, ua, cd, mime, len ->
@@ -3205,6 +3247,7 @@ class MainActivity : AppCompatActivity() {
                 tab.upgradeCount = 0
                 if (url != null) HistoryStore.add(this@MainActivity, tab.profileId, url, view.title)
                 view.evaluateJavascript(DOWNLOAD_NAME_HOOK, null)
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
                 AdBlocker.hideAdBoxes(view)
                 if (tab === current) { b.progress.visibility = View.INVISIBLE; updateNav() }
                 persist()
