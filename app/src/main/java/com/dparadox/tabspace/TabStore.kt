@@ -51,7 +51,6 @@ class TabStore(context: Context) {
                 .put("id", p.id).put("name", p.name)
                 .put("color", p.color).put("avatarUri", p.avatarUri ?: "")
                 .put("searchEngine", p.searchEngine.name)
-                .put("desktopSite", p.desktopSite)
                 .put("bookmarks", bArr)
                 .put("downloads", dArr))
         }
@@ -130,8 +129,7 @@ class TabStore(context: Context) {
                 else null
                 val p = AppProfile(id = id, name = o.getString("name"),
                     color = o.getInt("color"), avatarUri = o.optString("avatarUri").ifBlank { null },
-                    searchEngine = engine ?: legacyEngine[id] ?: SearchEngine.GOOGLE,
-                    desktopSite = o.optBoolean("desktopSite", false))
+                    searchEngine = engine ?: legacyEngine[id] ?: SearchEngine.GOOGLE)
                 val bArr = o.optJSONArray("bookmarks")
                 if (bArr != null) for (j in 0 until bArr.length()) {
                     runCatching { bookmarkFrom(bArr.getJSONObject(j)) }.getOrNull()?.let { p.bookmarks.add(it) }
