@@ -7,7 +7,9 @@ class AppProfile(
     var name: String,
     var color: Int,
     var avatarUri: String? = null,
-    var searchEngine: SearchEngine = SearchEngine.GOOGLE
+    var searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    /** Desktop site for this profile only. Other profiles keep their own setting. */
+    var desktopSite: Boolean = false
 ) {
     /** Home-screen shortcuts of this profile. */
     val bookmarks: MutableList<Bookmark> = mutableListOf()
