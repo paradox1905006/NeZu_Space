@@ -103,12 +103,23 @@ class MainActivity : AppCompatActivity() {
         const val DESKTOP_VIEWPORT_JS =
             "(function(){try{if(!/X11/.test(navigator.userAgent))return;" +
             "var W='width=1024, initial-scale='+(screen.width/1024);" +
-            "function apply(){var m=document.querySelector('meta[name=viewport]');" +
-            "if(!m){m=document.createElement('meta');m.name='viewport';" +
-            "(document.head||document.documentElement).appendChild(m);}" +
+            // A viewport meta only counts inside <head>. This script runs at document-start,
+            // before <head> is parsed, so appending to <html> (the old code) created a stray
+            // meta the browser ignores -- and querySelector kept finding that stray first, so
+            // the site's real meta was never overridden. Responsive sites (GitHub) stayed
+            // mobile while UA-driven ones (Google search) looked desktop. Now: wait for
+            // <head>, force the meta that lives there, and delete any stray/duplicate metas.
+            "function apply(){var head=document.head;if(!head)return;" +
+            "var all=document.querySelectorAll('meta[name=\"viewport\"]');var m=null;" +
+            "for(var i=0;i<all.length;i++){" +
+            "if(all[i].parentNode===head&&!m){m=all[i];}" +
+            "else if(all[i].parentNode){all[i].parentNode.removeChild(all[i]);}}" +
+            "if(!m){m=document.createElement('meta');m.name='viewport';head.appendChild(m);}" +
             "if(m.getAttribute('content')!==W)m.setAttribute('content',W);}" +
             "apply();" +
             "if(window.__nezuDesktopVp)return;window.__nezuDesktopVp=1;" +
+            // The observer also catches <head> and the site's own meta being parsed after
+            // document-start, and SPAs rewriting the meta later.
             "new MutationObserver(function(){apply();})" +
             ".observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['content']});" +
             "document.addEventListener('DOMContentLoaded',apply);" +
@@ -772,10 +783,23 @@ class MainActivity : AppCompatActivity() {
     private fun openInCurrent(url: String) {
         val tab = current ?: return
         tab.url = url
-        tab.loaded = true
         tab.homeShown = false
+        val wv = tab.webView
+        if (wv == null) {
+            // No WebView yet (fresh/restored tab): attachTab creates it, applies this
+            // profile's Desktop site setting and loads tab.url. Marking loaded=true and
+            // calling loadUrl on a null WebView (the old code) lost the navigation.
+            tab.loaded = false
+            attachTab(tab)
+            applyChrome()
+            return
+        }
+        tab.loaded = true
         applyHomeState()
-        tab.webView?.loadUrl(prepareUrl(tab, url))
+        // Re-apply on every direct navigation (typed URL, bookmark, history) so the
+        // desktop UA/scale are in place before the load, whatever path created the tab.
+        applyDesktopSite(wv, profileOf(tab)?.desktopSite == true)
+        wv.loadUrl(prepareUrl(tab, url))
         applyChrome()
     }
 
@@ -2444,6 +2468,9 @@ class MainActivity : AppCompatActivity() {
         dlg.setOnCancelListener { closeIt() }
 
         pop.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                view.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+            }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 host.text = runCatching { Uri.parse(url).host }.getOrNull() ?: ""
             }
@@ -2964,7 +2991,9 @@ class MainActivity : AppCompatActivity() {
         // Desktop site may have been toggled for this profile while the tab was in the background.
         val desktop = profileOf(tab)?.desktopSite == true
         val uaStale = wv.settings.userAgentString != expectedUa(desktop)
-        if (uaStale) applyDesktopSite(wv, desktop)
+        // Before the first load, always apply (UA + initial scale); afterwards only when
+        // the setting changed while the tab was in the background, so zoom is not reset.
+        if (uaStale || !tab.loaded) applyDesktopSite(wv, desktop)
         if (!tab.loaded) { tab.loaded = true; if (tab.url.isNotBlank()) wv.loadUrl(prepareUrl(tab, tab.url)) }
         else if (uaStale && !tab.homeShown && tab.url.isNotBlank()) wv.loadUrl(prepareUrl(tab, tab.url))
         b.webContainer.removeAllViews()
