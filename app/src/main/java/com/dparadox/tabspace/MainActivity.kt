@@ -43,6 +43,7 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -87,6 +88,10 @@ class MainActivity : AppCompatActivity() {
             "HTMLAnchorElement.prototype.click=function(){rec(this);return oc.apply(this,arguments);};" +
             "document.addEventListener('click',function(e){var t=e.target;" +
             "while(t&&t.tagName!=='A')t=t.parentElement;rec(t);},true);})();"
+        /** Desktop user agent used when a profile has Desktop site on. */
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Safari/537.36"
         val PALETTE = intArrayOf(
             0xFFE53935.toInt(), 0xFFFB8C00.toInt(), 0xFFFDD835.toInt(), 0xFF43A047.toInt(),
             0xFF00ACC1.toInt(), 0xFF1E88E5.toInt(), 0xFF8E24AA.toInt(), 0xFFD81B60.toInt(),
@@ -1246,7 +1251,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showProfileOptions(p: AppProfile, row: View) {
-        val items = mutableListOf("Rename or recolor", "Change avatar", "Add to phone home screen")
+        val items = mutableListOf("Rename or recolor", "Change avatar", "Add to phone home screen",
+            if (p.desktopSite) "Desktop site: On" else "Desktop site: Off")
         if (allProfiles.size > 1) items.add("Delete profile")
         MaterialAlertDialogBuilder(this)
             .setTitle(p.name)
@@ -1256,6 +1262,7 @@ class MainActivity : AppCompatActivity() {
                     "Change avatar"     -> { profileAvatarTarget = p
                         pickProfileAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                     "Add to phone home screen" -> pinProfileToPhone(p)
+                    "Desktop site: On", "Desktop site: Off" -> setDesktopSite(p, !p.desktopSite)
                     "Delete profile"    -> confirmDeleteProfile(p, row)
                 }
             }.show()
@@ -1422,6 +1429,7 @@ class MainActivity : AppCompatActivity() {
             Triple(R.id.action_avatar, R.drawable.ic_image, "Set tab avatar"),
             Triple(R.id.action_add_phone, R.drawable.ic_add_home_screen, "Add to phone home screen"),
             Triple(R.id.action_search_engine, R.drawable.ic_travel_explore, "Search engine"),
+            Triple(R.id.action_desktop_site, R.drawable.ic_desktop_site, "Desktop site"),
             Triple(R.id.action_cookies, R.drawable.ic_cookie, "Cookies"),
             Triple(R.id.action_close, R.drawable.ic_tab_close, "Close tab"),
         )
@@ -1433,6 +1441,10 @@ class MainActivity : AppCompatActivity() {
             val tv = row.findViewById<TextView>(R.id.rowLabel)
             iv.setImageResource(icon)
             tv.text = label
+            if (id == R.id.action_desktop_site && currentProfile?.desktopSite == true) {
+                row.findViewById<ImageView>(R.id.rowCheck).visibility = View.VISIBLE
+                row.contentDescription = "Desktop site, on for ${currentProfile?.name}"
+            }
             if (id == R.id.action_close) {
                 iv.imageTintList = ColorStateList.valueOf(error); tv.setTextColor(error)
             }
@@ -1456,6 +1468,7 @@ class MainActivity : AppCompatActivity() {
             R.id.action_edit          -> editTab(tab)
             R.id.action_avatar        -> pickAvatarForTab(tab)
             R.id.action_search_engine -> showSearchEngineDialog()
+            R.id.action_desktop_site  -> currentProfile?.let { setDesktopSite(it, !it.desktopSite) }
             R.id.action_downloads     -> showDownloadsSheet()
             R.id.action_copy          -> copyLink(tab)
             R.id.action_history       -> showHistory()
@@ -1490,6 +1503,48 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    //  Desktop site (one setting per profile)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /** The profile a tab belongs to (its Desktop site setting comes from there). */
+    private fun profileOf(tab: Tab): AppProfile? =
+        allProfiles.firstOrNull { it.id == tab.profileId }
+
+    /** Applies a profile's Desktop site setting to one WebView: desktop UA + wide viewport, or back to mobile. */
+    private fun applyDesktopSite(wv: WebView, desktop: Boolean) {
+        with(wv.settings) {
+            userAgentString = if (desktop) DESKTOP_UA else WebSettings.getDefaultUserAgent(this@MainActivity)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+        }
+    }
+
+    private fun expectedUa(desktop: Boolean): String =
+        if (desktop) DESKTOP_UA else WebSettings.getDefaultUserAgent(this)
+
+    /**
+     * Turns Desktop site on/off for one profile only and saves it with that profile.
+     * The visible page gets the new UA and reloads now. Background tabs of the profile keep
+     * their old UA on purpose: attachTab notices the mismatch when they are next shown,
+     * applies the new setting and reloads them, so no tab keeps the old layout.
+     */
+    private fun setDesktopSite(prof: AppProfile, enabled: Boolean) {
+        prof.desktopSite = enabled
+        persist()
+        val cur = current
+        if (prof === currentProfile && cur != null && cur.profileId == prof.id) {
+            cur.webView?.let { wv ->
+                applyDesktopSite(wv, enabled)
+                if (!cur.homeShown && cur.url.isNotBlank()) wv.reload()
+            }
+        }
+        toast(if (enabled) "Desktop site on for ${prof.name}" else "Desktop site off for ${prof.name}")
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -2287,6 +2342,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
         }
+        applyDesktopSite(pop, profileOf(tab)?.desktopSite == true)
         applyWebPrivacy(pop)
         pop.addJavascriptInterface(extBridge, "NezuExt")
         applyExtensions(tab, pop)
@@ -2864,7 +2920,12 @@ class MainActivity : AppCompatActivity() {
         lastTabOfProfile[tab.profileId] = tab.id
         if (tab.url.isBlank()) tab.homeShown = true    // blank tab = NeZu Space home, nothing to load
         val wv = tab.webView ?: createWebView(tab).also { tab.webView = it }
+        // Desktop site may have been toggled for this profile while the tab was in the background.
+        val desktop = profileOf(tab)?.desktopSite == true
+        val uaStale = wv.settings.userAgentString != expectedUa(desktop)
+        if (uaStale) applyDesktopSite(wv, desktop)
         if (!tab.loaded) { tab.loaded = true; if (tab.url.isNotBlank()) wv.loadUrl(prepareUrl(tab, tab.url)) }
+        else if (uaStale && !tab.homeShown && tab.url.isNotBlank()) wv.reload()
         b.webContainer.removeAllViews()
         (wv.parent as? ViewGroup)?.removeView(wv)
         b.webContainer.addView(wv,
@@ -3102,6 +3163,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
         }
+        applyDesktopSite(wv, profileOf(tab)?.desktopSite == true)
         applyWebPrivacy(wv)
 
         wv.addJavascriptInterface(blobBridge, "NezuBlob")
